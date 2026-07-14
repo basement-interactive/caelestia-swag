@@ -35,7 +35,7 @@ fi
 ask() {
     local a=""
     if [[ -r /dev/tty ]]; then
-        read -rp "$1" a < /dev/tty 2>/dev/null || true
+        read -rp "$1" a 2>/dev/null < /dev/tty || true
     fi
     [[ "${a,,}" == y* ]]
 }
