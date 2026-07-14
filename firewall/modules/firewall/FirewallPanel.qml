@@ -1,0 +1,421 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import QtQuick.Templates
+import Quickshell
+import Quickshell.Wayland
+import Quickshell.Widgets
+import Caelestia.Config
+import qs.components
+import qs.components.containers
+import qs.components.controls
+import qs.services
+import qs.utils
+
+// Rules manager, toggled by the bar shield. Lists every remembered app with a
+// segmented Allow/Deny control and a remove button. Dismiss: click the scrim
+// or press Escape.
+Scope {
+    id: root
+
+    readonly property bool open: Firewall.panelOpen
+    readonly property var focusedScreen: Quickshell.screens.find(s => s.name === Hypr.focusedMonitor?.name) ?? Quickshell.screens[0]
+
+    readonly property string query: (search.text ?? "").trim().toLowerCase()
+    readonly property var sortedRules: [...Firewall.rules].filter(r => !root.query || (r.name ?? "").toLowerCase().includes(root.query) || (r.exe ?? "").toLowerCase().includes(root.query)).sort((a, b) => a.action === b.action ? (a.name ?? a.exe).localeCompare(b.name ?? b.exe) : (a.action === "allow" ? -1 : 1))
+    readonly property int allowCount: Firewall.rules.filter(r => r.action === "allow").length
+    readonly property int denyCount: Firewall.rules.filter(r => r.action === "deny").length
+
+    StyledWindow {
+        id: win
+
+        screen: root.focusedScreen
+        name: "firewall-panel"
+        visible: root.open || closeTimer.running
+
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.keyboardFocus: root.open ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+
+        anchors.top: true
+        anchors.bottom: true
+        anchors.left: true
+        anchors.right: true
+
+        Timer {
+            id: closeTimer
+            interval: Tokens.anim.durations.large
+        }
+
+        Connections {
+            target: root
+            function onOpenChanged(): void {
+                if (!root.open)
+                    closeTimer.restart();
+            }
+        }
+
+        StyledRect {
+            anchors.fill: parent
+            color: Colours.palette.m3scrim
+            opacity: root.open ? 0.4 : 0
+
+            Behavior on opacity {
+                Anim {
+                    type: Anim.DefaultEffects
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: Firewall.panelOpen = false
+            }
+        }
+
+        StyledClippingRect {
+            id: card
+
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.top: parent.top
+            anchors.topMargin: Tokens.sizes.bar.innerWidth + Tokens.padding.large * 2
+
+            implicitWidth: 540
+            implicitHeight: Math.min(inner.implicitHeight, win.height * 0.7)
+
+            radius: Tokens.rounding.large
+            color: Colours.palette.m3surfaceContainer
+            border.width: 1
+            border.color: Qt.alpha(Colours.palette.m3primary, 0.6)
+
+            opacity: root.open ? 1 : 0
+            scale: root.open ? 1 : 0.94
+            focus: root.open
+
+            Keys.onEscapePressed: Firewall.panelOpen = false
+
+            transform: Translate {
+                y: root.open ? 0 : -30
+
+                Behavior on y {
+                    Anim {
+                        type: Anim.Emphasized
+                    }
+                }
+            }
+
+            Behavior on opacity {
+                Anim {
+                    type: Anim.DefaultEffects
+                }
+            }
+
+            Behavior on scale {
+                Anim {
+                    type: Anim.Emphasized
+                }
+            }
+
+            Column {
+                id: inner
+
+                width: parent.width
+                spacing: 0
+
+                // Header.
+                Item {
+                    width: parent.width
+                    implicitHeight: header.implicitHeight + Tokens.padding.large * 2
+
+                    Row {
+                        id: header
+
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.leftMargin: Tokens.padding.extraLargeIncreased
+                        spacing: Tokens.spacing.medium
+
+                        MaterialIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Firewall.connected ? "gpp_good" : "gpp_bad"
+                            fill: 1
+                            color: Firewall.connected ? Colours.palette.m3primary : Colours.palette.m3outline
+                            fontStyle: Tokens.font.icon.large
+                        }
+
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+
+                            StyledText {
+                                text: qsTr("Firewall")
+                                color: Colours.palette.m3onSurface
+                                font: Tokens.font.body.builders.large.weight(Font.Bold).build()
+                            }
+
+                            StyledText {
+                                text: !Firewall.connected ? qsTr("Daemon not running") : !Firewall.enabled ? qsTr("Disabled — all traffic allowed") : qsTr("%1 allowed · %2 denied").arg(root.allowCount).arg(root.denyCount)
+                                color: !Firewall.connected || !Firewall.enabled ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
+                                font: Tokens.font.body.small
+                            }
+                        }
+                    }
+
+                    StyledSwitch {
+                        anchors.right: closeBtn.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.rightMargin: Tokens.spacing.large
+                        checked: Firewall.enabled
+                        enabled: Firewall.connected
+                        onToggled: Firewall.setEnabled(checked)
+                    }
+
+                    MaterialIcon {
+                        id: closeBtn
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.rightMargin: Tokens.padding.extraLargeIncreased
+
+                        text: "close"
+                        color: closeLayer.containsMouse ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
+
+                        StateLayer {
+                            id: closeLayer
+                            anchors.centerIn: parent
+                            implicitWidth: parent.implicitHeight + Tokens.padding.medium
+                            implicitHeight: implicitWidth
+                            radius: Tokens.rounding.full
+                            onClicked: Firewall.panelOpen = false
+                        }
+                    }
+                }
+
+                // Search.
+                Item {
+                    id: searchBox
+
+                    visible: Firewall.rules.length > 0
+                    width: parent.width
+                    implicitHeight: search.implicitHeight + Tokens.padding.large
+
+                    SearchBar {
+                        id: search
+
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.leftMargin: Tokens.padding.large
+                        anchors.rightMargin: Tokens.padding.large
+
+                        placeholderText: qsTr("Search apps…")
+                    }
+                }
+
+                // Empty state.
+                StyledText {
+                    visible: root.sortedRules.length === 0
+                    width: parent.width - Tokens.padding.extraLargeIncreased * 2
+                    x: Tokens.padding.extraLargeIncreased
+                    bottomPadding: Tokens.padding.large * 2
+                    text: !Firewall.connected ? qsTr("Start the firewall daemon (system/redwall/install.sh) to begin filtering.") : Firewall.rules.length === 0 ? qsTr("No rules yet. Apps you allow or deny will show up here.") : qsTr("No apps match “%1”.").arg(root.query)
+                    color: Colours.palette.m3onSurfaceVariant
+                    font: Tokens.font.body.small
+                    wrapMode: Text.WordWrap
+                }
+
+                // Rules list.
+                StyledListView {
+                    id: list
+
+                    width: parent.width
+                    implicitHeight: Math.min(contentHeight, win.height * 0.7 - header.implicitHeight - Tokens.padding.large * 3 - (searchBox.visible ? searchBox.implicitHeight : 0))
+                    visible: root.sortedRules.length > 0
+                    clip: true
+                    spacing: Tokens.spacing.small
+                    bottomMargin: Tokens.padding.large
+                    leftMargin: Tokens.padding.large
+                    rightMargin: Tokens.padding.large
+
+                    StyledScrollBar.vertical: StyledScrollBar {
+                        flickable: list
+                        policy: ScrollBar.AlwaysOn
+                    }
+
+                    model: ScriptModel {
+                        values: root.sortedRules
+                    }
+
+                    add: Transition {
+                        Anim {
+                            properties: "opacity"
+                            from: 0
+                            to: 1
+                        }
+                        Anim {
+                            properties: "scale"
+                            from: 0.85
+                            to: 1
+                            easing: Tokens.anim.standardDecel
+                        }
+                    }
+
+                    remove: Transition {
+                        Anim {
+                            properties: "opacity"
+                            to: 0
+                        }
+                        Anim {
+                            properties: "scale"
+                            to: 0.85
+                        }
+                    }
+
+                    displaced: Transition {
+                        Anim {
+                            properties: "x,y"
+                        }
+                    }
+
+                    delegate: RuleRow {}
+                }
+            }
+        }
+    }
+
+    component RuleRow: StyledRect {
+        id: row
+
+        required property var modelData
+        readonly property bool allowed: modelData.action === "allow"
+        readonly property string appName: modelData.name || (modelData.exe ?? "").split("/").pop()
+
+        width: ListView.view.width - Tokens.padding.large * 2
+        implicitHeight: rowLayout.implicitHeight + Tokens.padding.medium * 2
+        radius: Tokens.rounding.medium
+        color: Colours.palette.m3surfaceContainerHigh
+
+        Row {
+            id: rowLayout
+
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: Tokens.padding.large
+            anchors.rightMargin: Tokens.padding.large
+            spacing: Tokens.spacing.medium
+
+            IconImage {
+                id: appIcon
+
+                anchors.verticalCenter: parent.verticalCenter
+                asynchronous: true
+                source: Icons.getAppIcon(row.appName, "application-x-executable")
+                implicitSize: 32
+            }
+
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - parent.spacing * 3 - appIcon.width - seg.width - del.width
+
+                StyledText {
+                    width: parent.width
+                    text: row.modelData.name ?? ""
+                    color: Colours.palette.m3onSurface
+                    font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
+                    elide: Text.ElideRight
+                }
+
+                StyledText {
+                    width: parent.width
+                    text: row.modelData.exe
+                    color: Colours.palette.m3onSurfaceVariant
+                    font: Tokens.font.mono.small
+                    elide: Text.ElideMiddle
+                }
+            }
+
+            // Segmented Allow/Deny.
+            StyledRect {
+                id: seg
+
+                anchors.verticalCenter: parent.verticalCenter
+                implicitWidth: allowSeg.implicitWidth + denySeg.implicitWidth
+                implicitHeight: allowSeg.implicitHeight
+                radius: Tokens.rounding.full
+                color: Colours.palette.m3surfaceContainerLowest
+
+                Row {
+                    SegButton {
+                        id: allowSeg
+                        label: qsTr("Allow")
+                        active: row.allowed
+                        accent: Colours.palette.m3primary
+                        onColour: Colours.palette.m3onPrimary
+                        onClicked: Firewall.setRule(row.modelData.exe, "allow", row.modelData.name)
+                    }
+                    SegButton {
+                        id: denySeg
+                        label: qsTr("Deny")
+                        active: !row.allowed
+                        accent: Colours.palette.m3error
+                        onColour: Colours.palette.m3onError
+                        onClicked: Firewall.setRule(row.modelData.exe, "deny", row.modelData.name)
+                    }
+                }
+            }
+
+            MaterialIcon {
+                id: del
+
+                anchors.verticalCenter: parent.verticalCenter
+                text: "delete"
+                color: delLayer.containsMouse ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
+                fontStyle: Tokens.font.icon.small
+
+                StateLayer {
+                    id: delLayer
+                    anchors.centerIn: parent
+                    implicitWidth: parent.implicitHeight + Tokens.padding.small
+                    implicitHeight: implicitWidth
+                    radius: Tokens.rounding.full
+                    onClicked: Firewall.delRule(row.modelData.exe)
+                }
+            }
+        }
+    }
+
+    component SegButton: StyledRect {
+        id: sb
+
+        required property string label
+        required property bool active
+        required property color accent
+        required property color onColour
+
+        signal clicked
+
+        implicitWidth: segText.implicitWidth + Tokens.padding.large * 2
+        implicitHeight: segText.implicitHeight + Tokens.padding.small * 2
+        radius: Tokens.rounding.full
+        color: active ? accent : "transparent"
+
+        Behavior on color {
+            CAnim {}
+        }
+
+        StateLayer {
+            color: sb.active ? sb.onColour : sb.accent
+            onClicked: sb.clicked()
+        }
+
+        StyledText {
+            id: segText
+            anchors.centerIn: parent
+            text: sb.label
+            color: sb.active ? sb.onColour : Colours.palette.m3onSurfaceVariant
+            font: Tokens.font.body.builders.small.weight(Font.Medium).build()
+
+            Behavior on color {
+                CAnim {}
+            }
+        }
+    }
+}

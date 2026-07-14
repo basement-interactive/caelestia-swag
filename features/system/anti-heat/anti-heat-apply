@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Root half of the "Anti-Heat" feature. Run by anti-heat.service while the
+# mode is on.
+#
+#   run      loop forever, re-applying the undervolt (default)
+#   restore  put the voltage curve back to stock (service ExecStopPost)
+#
+# The heat lever here is a Curve Optimizer undervolt (ryzenadj --set-coall):
+# the SMU runs the same clocks at a lower voltage point, so the package burns
+# fewer watts for the same performance. This is NOT a power/clock cap —
+# nothing is throttled. The offset is re-applied every 30s because suspend
+# and EC profile events silently reset the curve to stock.
+#
+# Safety posture:
+#   - CO_OFFSET is conservative (-10 of a typical -15..-30 headroom on
+#     Rembrandt). Too aggressive an offset = random crashes/hangs under
+#     LIGHT load, not heavy; raise it in small steps only.
+#   - restore sets the offset to 0 (stock curve), nothing else is touched.
+#   - The companion fan curve (thinkfan-cool) starts fans earlier than the
+#     EC's ~75C default, but only when no stronger curve (bed/max) is active;
+#     EC auto keeps running whenever thinkfan-cool is stopped.
+set -u
+
+# Curve Optimizer all-core offset. Negative = undervolt. ryzenadj encodes
+# it as u32 two's complement internally; passing the signed value is fine.
+CO_OFFSET=-10
+
+# Journal-visible state transitions only (no 30s spam) — same contract as
+# max-perf-apply: a silent ryzenadj failure is never acceptable.
+ryz_state=""
+
+apply_undervolt() {
+    local out
+    out=$(ryzenadj --set-coall=$CO_OFFSET 2>&1)
+    if [[ $? -ne 0 || "$out" =~ [Ff]ail|[Uu]nable|[Ee]rror ]]; then
+        if [[ "$ryz_state" != failed ]]; then
+            echo "ryzenadj FAILED — undervolt NOT applied (is ryzen_smu loaded?): ${out:0:300}" >&2
+            ryz_state=failed
+        fi
+    elif [[ "$ryz_state" != ok ]]; then
+        echo "curve optimizer offset applied: coall=$CO_OFFSET"
+        ryz_state=ok
+    fi
+}
+
+# The early fan curve yields to the stronger ones: bed and max both own the
+# fan while they run (thinkfan-cool Conflicts= them, so it is kicked off when
+# they start). Once they stop, this reconciler brings the cool curve back.
+ensure_fan_curve() {
+    if systemctl -q is-active thinkfan-bed.service || systemctl -q is-active thinkfan-max.service; then
+        return
+    fi
+    systemctl -q is-active thinkfan-cool.service || systemctl start thinkfan-cool.service
+}
+
+case "${1:-run}" in
+restore)
+    ryzenadj --set-coall=0 >/dev/null 2>&1 || true
+    ;;
+run)
+    while :; do
+        apply_undervolt
+        ensure_fan_curve
+        sleep 30
+    done
+    ;;
+*)
+    echo "usage: $0 [run|restore]" >&2
+    exit 1
+    ;;
+esac
