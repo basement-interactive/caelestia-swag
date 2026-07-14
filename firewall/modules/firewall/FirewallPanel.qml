@@ -12,9 +12,10 @@ import qs.components.controls
 import qs.services
 import qs.utils
 
-// Rules manager, toggled by the bar shield. Lists every remembered app with a
-// segmented Allow/Deny control and a remove button. Dismiss: click the scrim
-// or press Escape.
+// Rules manager, toggled by the bar shield. Remembered apps are grouped into
+// collapsible Approved / Denied sections, each row with a segmented
+// Allow/Deny control and a remove button. Dismiss: click the scrim or press
+// Escape.
 Scope {
     id: root
 
@@ -22,9 +23,16 @@ Scope {
     readonly property var focusedScreen: Quickshell.screens.find(s => s.name === Hypr.focusedMonitor?.name) ?? Quickshell.screens[0]
 
     readonly property string query: (search.text ?? "").trim().toLowerCase()
-    readonly property var sortedRules: [...Firewall.rules].filter(r => !root.query || (r.name ?? "").toLowerCase().includes(root.query) || (r.exe ?? "").toLowerCase().includes(root.query)).sort((a, b) => a.action === b.action ? (a.name ?? a.exe).localeCompare(b.name ?? b.exe) : (a.action === "allow" ? -1 : 1))
+    readonly property var filteredRules: [...Firewall.rules].filter(r => !root.query || (r.name ?? "").toLowerCase().includes(root.query) || (r.exe ?? "").toLowerCase().includes(root.query))
+    readonly property var allowRules: root.filteredRules.filter(r => r.action === "allow").sort((a, b) => (a.name ?? a.exe).localeCompare(b.name ?? b.exe))
+    readonly property var denyRules: root.filteredRules.filter(r => r.action !== "allow").sort((a, b) => (a.name ?? a.exe).localeCompare(b.name ?? b.exe))
     readonly property int allowCount: Firewall.rules.filter(r => r.action === "allow").length
-    readonly property int denyCount: Firewall.rules.filter(r => r.action === "deny").length
+    readonly property int denyCount: Firewall.rules.length - allowCount
+
+    // Collapse state. Searching temporarily expands both sections so matches
+    // are never hidden behind a collapsed header.
+    property bool allowOpen: true
+    property bool denyOpen: true
 
     StyledWindow {
         id: win
@@ -211,7 +219,7 @@ Scope {
 
                 // Empty state.
                 StyledText {
-                    visible: root.sortedRules.length === 0
+                    visible: root.filteredRules.length === 0
                     width: parent.width - Tokens.padding.extraLargeIncreased * 2
                     x: Tokens.padding.extraLargeIncreased
                     bottomPadding: Tokens.padding.large * 2
@@ -221,61 +229,179 @@ Scope {
                     wrapMode: Text.WordWrap
                 }
 
-                // Rules list.
-                StyledListView {
+                // Rules list: collapsible Approved / Denied sections sharing
+                // one scroll region.
+                StyledFlickable {
                     id: list
 
                     width: parent.width
                     implicitHeight: Math.min(contentHeight, win.height * 0.7 - header.implicitHeight - Tokens.padding.large * 3 - (searchBox.visible ? searchBox.implicitHeight : 0))
-                    visible: root.sortedRules.length > 0
+                    visible: root.filteredRules.length > 0
                     clip: true
-                    spacing: Tokens.spacing.small
-                    bottomMargin: Tokens.padding.large
-                    leftMargin: Tokens.padding.large
-                    rightMargin: Tokens.padding.large
+                    contentHeight: sections.implicitHeight
+                    flickableDirection: Flickable.VerticalFlick
 
                     StyledScrollBar.vertical: StyledScrollBar {
                         flickable: list
                         policy: ScrollBar.AlwaysOn
                     }
 
-                    model: ScriptModel {
-                        values: root.sortedRules
-                    }
+                    Column {
+                        id: sections
 
-                    add: Transition {
-                        Anim {
-                            properties: "opacity"
-                            from: 0
-                            to: 1
-                        }
-                        Anim {
-                            properties: "scale"
-                            from: 0.85
-                            to: 1
-                            easing: Tokens.anim.standardDecel
-                        }
-                    }
+                        width: list.width
+                        spacing: Tokens.spacing.small
+                        bottomPadding: Tokens.padding.large
 
-                    remove: Transition {
-                        Anim {
-                            properties: "opacity"
-                            to: 0
+                        RuleSection {
+                            title: qsTr("Approved")
+                            icon: "check_circle"
+                            accent: Colours.palette.m3primary
+                            rules: root.allowRules
+                            expanded: root.allowOpen || root.query.length > 0
+                            onToggled: root.allowOpen = !root.allowOpen
                         }
-                        Anim {
-                            properties: "scale"
-                            to: 0.85
+
+                        RuleSection {
+                            title: qsTr("Denied")
+                            icon: "block"
+                            accent: Colours.palette.m3error
+                            rules: root.denyRules
+                            expanded: root.denyOpen || root.query.length > 0
+                            onToggled: root.denyOpen = !root.denyOpen
                         }
                     }
-
-                    displaced: Transition {
-                        Anim {
-                            properties: "x,y"
-                        }
-                    }
-
-                    delegate: RuleRow {}
                 }
+            }
+        }
+    }
+
+    // One collapsible category: clickable header (icon, title, count,
+    // chevron) over an inline rules list. Collapse clips the list away with
+    // an animated reveal; the section hides entirely when the current search
+    // leaves it empty.
+    component RuleSection: Column {
+        id: section
+
+        required property string title
+        required property string icon
+        required property color accent
+        required property var rules
+        required property bool expanded
+
+        signal toggled
+
+        visible: rules.length > 0
+        width: parent.width
+        spacing: Tokens.spacing.small
+
+        Item {
+            x: Tokens.padding.large
+            width: parent.width - Tokens.padding.large * 2
+            implicitHeight: headRow.implicitHeight + Tokens.padding.medium * 2
+
+            StateLayer {
+                radius: Tokens.rounding.medium
+                onClicked: section.toggled()
+            }
+
+            Row {
+                id: headRow
+
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Tokens.padding.medium
+                spacing: Tokens.spacing.medium
+
+                MaterialIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: section.icon
+                    fill: 1
+                    color: section.accent
+                }
+
+                StyledText {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("%1 (%2)").arg(section.title).arg(section.rules.length)
+                    color: Colours.palette.m3onSurface
+                    font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
+                }
+            }
+
+            MaterialIcon {
+                anchors.right: parent.right
+                anchors.rightMargin: Tokens.padding.medium
+                anchors.verticalCenter: parent.verticalCenter
+                text: "expand_more"
+                color: Colours.palette.m3onSurfaceVariant
+                rotation: section.expanded ? 0 : -90
+
+                Behavior on rotation {
+                    Anim {
+                        type: Anim.DefaultEffects
+                    }
+                }
+            }
+        }
+
+        StyledClippingRect {
+            width: parent.width
+            implicitHeight: section.expanded ? rulesList.contentHeight : 0
+            color: "transparent"
+
+            Behavior on implicitHeight {
+                Anim {
+                    type: Anim.Emphasized
+                }
+            }
+
+            StyledListView {
+                id: rulesList
+
+                anchors.top: parent.top
+                width: parent.width
+                height: contentHeight
+                interactive: false
+                spacing: Tokens.spacing.small
+                leftMargin: Tokens.padding.large
+                rightMargin: Tokens.padding.large
+
+                model: ScriptModel {
+                    values: section.rules
+                }
+
+                add: Transition {
+                    Anim {
+                        properties: "opacity"
+                        from: 0
+                        to: 1
+                    }
+                    Anim {
+                        properties: "scale"
+                        from: 0.85
+                        to: 1
+                        easing: Tokens.anim.standardDecel
+                    }
+                }
+
+                remove: Transition {
+                    Anim {
+                        properties: "opacity"
+                        to: 0
+                    }
+                    Anim {
+                        properties: "scale"
+                        to: 0.85
+                    }
+                }
+
+                displaced: Transition {
+                    Anim {
+                        properties: "x,y"
+                    }
+                }
+
+                delegate: RuleRow {}
             }
         }
     }
